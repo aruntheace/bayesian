@@ -1,0 +1,26 @@
+FROM python:3.9-slim-buster
+
+ENV PYTHONUNBUFFERED 1
+ENV CC_ENV prod
+ENV GOOGLE_APPLICATION_CREDENTIALS gcloud/application_default_credentials.json
+
+COPY requirements.txt /
+RUN pip3 install -r requirements.txt
+
+EXPOSE 3000
+
+COPY . /
+
+CMD ["uvicorn", "src.runner:app", "--host", "0.0.0.0", "--port", "3000", "--log-level", "error"]
+
+# development mode
+## Windows
+### docker build -f TestDockerfile -t camp-stat . && docker run -v C:/Users/<userName>/AppData/Roaming/gcloud:/gcloud --rm -p 3000:3000 camp-stat
+## Linux
+### docker build -f TestDockerfile -t camp-stat . && docker run -v ~/.config/gcloud:/gcloud --rm -p 3000:3000 camp-stat
+
+# Samples
+## Bayesian Reports
+### http://localhost:3000/79044171/api/campaign-stats-engine/html/23072071?cg=1&eg=2&from=2025-06-12&to=2025-07-12&tz=Etc%2FGMT%2B5&metricName=userLevRate_convertedUsers_campaignShownUsers&onlyVerifiedQueries=true
+## Bayesian TTP
+### http://localhost:3000/80401460/api/campaign-stats-engine/bayesian-ttp?monthlyOrders=100&monthlyTraffic=10000&expectedImprovement=0.025&minConfidence=0.9&projectionDays=80

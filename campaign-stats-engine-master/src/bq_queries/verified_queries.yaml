@@ -1,0 +1,627 @@
+####
+# Query Output Format [Order and Naming Conventions of the columns are STRICT!]:
+## 'date', 'variant', 'metricDenominator', 'metricNumerator', 'revenue' [Optional]
+
+# Python Variable Names To Be Used Inside Each Query:
+## Client - 'client_id', 'tz_info'
+## Campaign - 'campaign_id', 'f_variation_ids' [Variant IDs]
+## Query Dates
+### Numerator - 'num_start_date', 'num_end_date'
+### Denominator - 'den_start_date', 'den_end_date'
+## Partition Dates (Only for old tables)
+### Numerator - 'num_pstart_date', 'num_pend_date'
+### Denominator - 'den_pstart_date', 'den_pend_date'
+
+# NOTE - Avoid changing query for "userLevRate_convertedUsers_campaignShown" unless expicitly asked by Suresh
+####
+
+queries:
+  userLevRate_convertedUsers_campaignShownUsers: |
+    WITH
+    campaignShown AS (
+      SELECT
+        DATE(createdAt, '{tz_info}') AS date,
+        variant,
+        COUNT(DISTINCT userid) AS users
+      FROM
+        ccart.cmpv5_{client_id} AS camp
+      WHERE
+        testuser IS FALSE
+        AND camp.campaignId = '{campaign_id}'
+        AND event = 'campaignShown'
+        AND createdat >= '{den_start_date}'
+        AND createdat <= '{den_end_date}'
+        AND _PARTITIONTIME BETWEEN TIMESTAMP('{den_pstart_date}')
+        AND TIMESTAMP('{den_pend_date}')
+      GROUP BY
+        date,
+        variant 
+    ),
+      convertedUsers AS (
+      SELECT
+        DATE(widgets.createdAt,'{tz_info}') AS date,
+        widgets.variant AS variant,
+        COUNT(DISTINCT visitorid) AS converted,
+        SUM(CAST(REGEXP_EXTRACT(total, r"^\D*(\d+)") AS FLOAT64)) AS revenue
+      FROM
+        ccart.txnv3_{client_id},
+        UNNEST(widgets) AS widgets
+      WHERE
+        testuser IS FALSE
+        AND widgets.widgetid = '{campaign_id}'
+        AND widgets.event = 'shown'
+        AND widgets.createdAt >= '{den_start_date}'
+        AND widgets.createdAt <= '{den_end_date}'
+        AND endedat >= '{num_start_date}'
+        AND endedat <= '{num_end_date}'
+        AND _PARTITIONTIME BETWEEN TIMESTAMP('{num_pstart_date}')
+        AND TIMESTAMP('{num_pend_date}')
+      GROUP BY
+        date,
+        variant )
+    SELECT
+      COALESCE(campaignShown.date, convertedUsers.date) AS date,
+      COALESCE(campaignShown.variant, convertedUsers.variant) AS variant,
+      COALESCE(users,0) AS metricDenominator,
+      COALESCE(converted,0) AS metricNumerator,
+      COALESCE(revenue,0) AS revenue
+    FROM
+      campaignShown
+    FULL OUTER JOIN
+      convertedUsers
+    ON
+      campaignShown.date=convertedUsers.date
+      AND campaignShown.variant=convertedUsers.variant
+    WHERE
+      COALESCE(campaignShown.variant, convertedUsers.variant) IN {f_variation_ids}
+    ORDER BY
+      date
+  userLevRate_productViewedUsers_campaignShownUsers: |
+    WITH
+    campaignShown AS (
+        SELECT
+            camp.createdAt AS pageTime,
+            DATE(camp.createdAt, '{tz_info}') AS campDate,
+            pe.variant,
+            deviceId AS users
+        FROM
+            ccart.sessv8_{client_id} AS camp,
+            UNNEST(pages) AS p,
+            UNNEST(pageEvents) AS pe
+        WHERE
+            testuser IS FALSE
+            AND pe.campaignId = '{campaign_id}'
+            AND pe.event = 'shown'
+            AND camp.createdat >= '{den_start_date}'
+            AND camp.createdat <= '{den_end_date}'
+    ),
+    productViewedUsers AS (
+        SELECT
+            pe.createdAt AS pageTime,
+            pe.variant,
+            deviceId AS productViewed
+        FROM
+            ccart.sessv8_{client_id} AS camp,
+            UNNEST(pages) AS p,
+            UNNEST(pageEvents) AS pe
+        WHERE
+            testuser IS FALSE
+            AND pe.event = 'productViewed'
+            AND camp.createdat >= '{num_start_date}'
+            AND camp.createdat <= '{num_end_date}'
+    )
+    SELECT
+        campDate as date,
+        campaignShown.variant,
+        COUNT(DISTINCT users) AS metricDenominator,
+        COALESCE(COUNT(DISTINCT productViewedUsers.productViewed), 0) AS metricNumerator,
+        0 AS revenue
+    FROM
+        campaignShown
+    LEFT JOIN
+        productViewedUsers
+        ON campaignShown.users = productViewedUsers.productViewed
+        AND campaignShown.pageTime <= productViewedUsers.pageTime
+    WHERE
+        campaignShown.variant IN {f_variation_ids}
+    GROUP BY
+        variant,
+        campDate
+    ORDER BY
+        campDate
+
+  userLevRate_categoryViewedUsers_campaignShownUsers: |
+    WITH
+    campaignShown AS (
+      SELECT
+        camp.createdAt AS pageTime,
+        DATE(camp.createdAt, '{tz_info}') AS campDate,
+        pe.variant,
+        deviceId AS users
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.campaignId = '{campaign_id}'
+        AND pe.event = 'shown'
+        AND camp.createdat >= '{den_start_date}'
+        AND camp.createdat <= '{den_end_date}'
+      ),
+      categoryViewedUsers AS (
+      SELECT
+        pe.createdAt AS pageTime,
+        pe.variant,
+        deviceId AS categoryViewed
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.event = 'categoryViewed'
+        AND camp.createdat >= '{num_start_date}'
+        AND camp.createdat <= '{num_end_date}'
+      )
+      SELECT
+        campDate as date,
+        campaignShown.variant,
+        COUNT(DISTINCT users) AS metricDenominator,
+        COALESCE(COUNT(DISTINCT categoryViewed), 0) AS metricNumerator,
+        0 AS revenue
+      FROM
+        campaignShown
+      LEFT JOIN
+        categoryViewedUsers
+      ON campaignShown.users = categoryViewedUsers.categoryViewed
+      AND campaignShown.pageTime <= categoryViewedUsers.pageTime
+      WHERE
+        campaignShown.variant IN {f_variation_ids}
+      GROUP BY
+        variant,
+        campDate
+      ORDER BY
+        campDate
+
+  userLevRate_cartViewedUsers_campaignShownUsers: |
+    WITH
+    campaignShown AS (
+      SELECT
+          camp.createdAt AS pageTime,
+          DATE(camp.createdAt, '{tz_info}') AS campDate,
+          pe.variant,
+          deviceId AS users
+      FROM
+          ccart.sessv8_{client_id} AS camp,
+          UNNEST(pages) AS p,
+          UNNEST(pageEvents) AS pe
+      WHERE
+          testuser IS FALSE
+          AND pe.campaignId = '{campaign_id}'
+          AND pe.event = 'shown'
+          AND camp.createdat >= '{den_start_date}'
+          AND camp.createdat <= '{den_end_date}'
+      ),
+    cartViewedUsers AS (
+      SELECT
+          pe.createdAt AS pageTime,
+          pe.variant,
+          deviceId AS cartViewed
+      FROM
+          ccart.sessv8_{client_id} AS camp,
+          UNNEST(pages) AS p,
+          UNNEST(pageEvents) AS pe
+      WHERE
+          testuser IS FALSE
+          AND pe.event = 'cartViewed'
+          AND camp.createdat >= '{num_start_date}'
+          AND camp.createdat <= '{num_end_date}'
+    )
+      SELECT
+      campDate as date,
+      campaignShown.variant,
+      COUNT(DISTINCT users) AS metricDenominator,
+      COALESCE(COUNT(DISTINCT cartViewedUsers.cartViewed), 0) AS metricNumerator,
+      0 AS revenue
+      FROM
+        campaignShown
+      LEFT JOIN
+        cartViewedUsers
+      ON campaignShown.users = cartViewedUsers.cartViewed
+      AND campaignShown.pageTime <= cartViewedUsers.pageTime
+      WHERE
+        campaignShown.variant IN {f_variation_ids}
+      GROUP BY
+        variant,
+        campDate
+      ORDER BY
+        campDate
+
+  userLevRate_minicartViewedUsers_campaignShownUsers: |
+    WITH
+    campaignShown AS (
+      SELECT
+        camp.createdAt AS pageTime,
+        DATE(camp.createdAt, '{tz_info}') AS campDate,
+        pe.variant,
+        deviceId AS users
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.campaignId = '{campaign_id}'
+        AND pe.event = 'shown'
+        AND camp.createdat >= '{den_start_date}'
+        AND camp.createdat <= '{den_end_date}'
+    ),
+    miniCartViewedUsers AS (
+      SELECT
+        pe.createdAt AS pageTime,
+        pe.variant,
+        deviceId AS miniCartViewed
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.event = 'miniCartViewed'
+        AND camp.createdat >= '{num_start_date}'
+        AND camp.createdat <= '{num_end_date}'
+    )
+      SELECT
+        campDate as date,
+        campaignShown.variant,
+        COUNT(DISTINCT users) AS metricDenominator,
+        COALESCE(COUNT(DISTINCT miniCartViewedUsers.miniCartViewed), 0) AS metricNumerator,
+        0 AS revenue
+      FROM
+        campaignShown
+      LEFT JOIN
+        miniCartViewedUsers
+      ON campaignShown.users = miniCartViewedUsers.miniCartViewed
+      AND campaignShown.pageTime <= miniCartViewedUsers.pageTime
+      WHERE
+        campaignShown.variant IN {f_variation_ids}
+      GROUP BY
+        variant,
+        campDate
+      ORDER BY
+        campDate
+
+  userLevRate_checkoutViewedUsers_campaignShownUsers: |
+    WITH
+    campaignShown AS (
+      SELECT
+        camp.createdAt AS pageTime,
+        DATE(camp.createdAt, '{tz_info}') AS campDate,
+        pe.variant,
+        deviceId AS users
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.campaignId = '{campaign_id}'
+        AND pe.event = 'shown'
+        AND camp.createdat >= '{den_start_date}'
+        AND camp.createdat <= '{den_end_date}'
+    ),
+    checkoutViewedUsers AS (
+    SELECT
+        pe.createdAt AS pageTime,
+        pe.variant,
+        deviceId AS checkoutViewed
+    FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+    WHERE
+        testuser IS FALSE
+        AND pe.event = 'checkoutViewed'
+        AND camp.createdat >= '{num_start_date}'
+        AND camp.createdat <= '{num_end_date}'
+    )
+    SELECT
+      campDate as date,
+      campaignShown.variant,
+      COUNT(DISTINCT users) AS metricDenominator,
+      COALESCE(COUNT(DISTINCT checkoutViewedUsers.checkoutViewed), 0) AS metricNumerator,
+      0 AS revenue
+    FROM
+      campaignShown
+    LEFT JOIN
+      checkoutViewedUsers
+    ON campaignShown.users = checkoutViewedUsers.checkoutViewed
+    AND campaignShown.pageTime <= checkoutViewedUsers.pageTime
+    WHERE
+      campaignShown.variant IN {f_variation_ids}
+    GROUP BY
+      variant,
+      campDate
+    ORDER BY
+      campDate
+
+  userLevRate_addToCartClickedUsers_campaignShownUsers: |
+    WITH
+    campaignShown AS (
+      SELECT
+        camp.createdAt AS pageTime,
+        DATE(camp.createdAt, '{tz_info}') AS campDate,
+        pe.variant,
+        deviceId AS users
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.campaignId = '{campaign_id}'
+        AND pe.event = 'shown'
+        AND camp.createdat >= '{den_start_date}'
+        AND camp.createdat <= '{den_end_date}'
+    ),
+    addToCartClickedUsers AS (
+      SELECT
+        pe.createdAt AS pageTime,
+        pe.variant,
+        deviceId AS addToCartClicked
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.event = 'addToCartClicked'
+        AND camp.createdat >= '{num_start_date}'
+        AND camp.createdat <= '{num_end_date}'
+    )
+      SELECT
+      campDate as date,
+      campaignShown.variant,
+      COUNT(DISTINCT users) AS metricDenominator,
+      COALESCE(COUNT(DISTINCT addToCartClickedUsers.addToCartClicked), 0) AS metricNumerator,
+      0 AS revenue
+    FROM
+      campaignShown
+    LEFT JOIN
+      addToCartClickedUsers
+    ON campaignShown.users = addToCartClickedUsers.addToCartClicked
+    AND campaignShown.pageTime <= addToCartClickedUsers.pageTime
+    WHERE
+      campaignShown.variant IN {f_variation_ids}
+    GROUP BY
+      variant,
+      campDate
+    ORDER BY
+      campDate
+
+  userLevRate_navigationClickedUsers_campaignShownUsers: |
+    WITH
+    campaignShown AS (
+      SELECT
+        camp.createdAt AS pageTime,
+        DATE(camp.createdAt, '{tz_info}') AS campDate,
+        pe.variant,
+        deviceId AS users
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.campaignId = '{campaign_id}'
+        AND pe.event = 'shown'
+        AND camp.createdat >= '{den_start_date}'
+        AND camp.createdat <= '{den_end_date}'
+    ),
+    navigationClickedUsers AS (
+      SELECT
+        pe.createdAt AS pageTime,
+        pe.variant,
+        deviceId AS navigationClicked
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.event = 'navigationClicked'
+        AND camp.createdat >= '{num_start_date}'
+        AND camp.createdat <= '{num_end_date}'
+    )
+      SELECT
+        campDate as date,
+        campaignShown.variant,
+        COUNT(DISTINCT users) AS metricDenominator,
+        COALESCE(COUNT(DISTINCT navigationClickedUsers.navigationClicked), 0) AS metricNumerator,
+        0 AS revenue
+      FROM
+        campaignShown
+      LEFT JOIN
+        navigationClickedUsers
+      ON campaignShown.users = navigationClickedUsers.navigationClicked
+      AND campaignShown.pageTime <= navigationClickedUsers.pageTime
+      WHERE
+        campaignShown.variant IN {f_variation_ids}
+      GROUP BY
+        variant,
+        campDate
+      ORDER BY
+        campDate
+
+  userLevRate_searchClickedUsers_campaignShownUsers: |
+    WITH
+    campaignShown AS (
+      SELECT
+        camp.createdAt AS pageTime,
+        DATE(camp.createdAt, '{tz_info}') AS campDate,
+        pe.variant,
+        deviceId AS users
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.campaignId = '{campaign_id}'
+        AND pe.event = 'shown'
+        AND camp.createdat >= '{den_start_date}'
+        AND camp.createdat <= '{den_end_date}'
+    ),
+    searchClickedUsers AS (
+      SELECT
+        pe.createdAt AS pageTime,
+        pe.variant,
+        deviceId AS searchClicked
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.event = 'searchClicked'
+        AND camp.createdat >= '{num_start_date}'
+        AND camp.createdat <= '{num_end_date}'
+    )
+      SELECT
+        campDate as date,
+        campaignShown.variant,
+        COUNT(DISTINCT users) AS metricDenominator,
+        COALESCE(COUNT(DISTINCT searchClickedUsers.searchClicked), 0) AS metricNumerator,
+        0 AS revenue
+      FROM
+        campaignShown
+      LEFT JOIN
+        searchClickedUsers
+      ON campaignShown.users = searchClickedUsers.searchClicked
+      AND campaignShown.pageTime <= searchClickedUsers.pageTime
+      WHERE
+        campaignShown.variant IN {f_variation_ids}
+      GROUP BY
+        variant,
+        campDate
+      ORDER BY
+        campDate
+
+  userLevRate_intelliSearchedUsers_campaignShownUsers: |
+    WITH
+    campaignShown AS (
+      SELECT
+        camp.createdAt AS pageTime,
+        DATE(camp.createdAt, '{tz_info}') AS campDate,
+        pe.variant,
+        deviceId AS users
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.campaignId = '{campaign_id}'
+        AND pe.event = 'shown'
+        AND camp.createdat >= '{den_start_date}'
+        AND camp.createdat <= '{den_end_date}'
+      ),
+    intelliSearchedUsers AS (
+      SELECT
+        pe.createdAt AS pageTime,
+        pe.variant,
+        deviceId AS intelliSearched
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.event = 'intelliSearched'
+        AND camp.createdat >= '{num_start_date}'
+        AND camp.createdat <= '{num_end_date}'
+    )
+      SELECT
+        campDate as date,
+        campaignShown.variant,
+        COUNT(DISTINCT users) AS metricDenominator,
+        COALESCE(COUNT(DISTINCT intelliSearchedUsers.intelliSearched), 0) AS metricNumerator,
+        0 AS revenue
+      FROM
+        campaignShown
+      LEFT JOIN
+        intelliSearchedUsers
+      ON campaignShown.users = intelliSearchedUsers.intelliSearched
+      AND campaignShown.pageTime <= intelliSearchedUsers.pageTime
+      WHERE
+        campaignShown.variant IN {f_variation_ids}
+      GROUP BY
+        variant,
+        campDate
+      ORDER BY
+        campDate
+
+  get_distinct_events: |
+    SELECT DISTINCT pe.event
+    FROM ccart.sessv8_{client_id} AS sess,
+    UNNEST(pages) AS p,
+    UNNEST(pageEvents) AS pe
+    WHERE testuser IS FALSE
+    AND pe.event NOT LIKE '%campaign%'
+    AND sess.createdAt BETWEEN TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL 6 MONTH)) AND CURRENT_TIMESTAMP()
+    LIMIT 150
+
+  userLevRate_dynamic_campaignShownUsers: |
+    WITH
+    campaignShown AS (
+      SELECT
+        camp.createdAt AS pageTime,
+        DATE(camp.createdAt, '{tz_info}') AS campDate,
+        pe.variant,
+        deviceId AS users
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.campaignId = '{campaign_id}'
+        AND pe.event = 'shown'
+        AND camp.createdat >= '{den_start_date}'
+        AND camp.createdat <= '{den_end_date}'
+    ),
+    dynamicEventUsers AS (
+      SELECT
+        pe.createdAt AS pageTime,
+        pe.variant,
+        deviceId AS eventUser
+      FROM
+        ccart.sessv8_{client_id} AS camp,
+        UNNEST(pages) AS p,
+        UNNEST(pageEvents) AS pe
+      WHERE
+        testuser IS FALSE
+        AND pe.event = '{event_name}'
+        AND camp.createdat >= '{num_start_date}'
+        AND camp.createdat <= '{num_end_date}'
+    )
+    SELECT
+      campDate as date,
+      campaignShown.variant,
+      COUNT(DISTINCT users) AS metricDenominator,
+      COALESCE(COUNT(DISTINCT dynamicEventUsers.eventUser), 0) AS metricNumerator,
+      0 AS revenue
+    FROM
+      campaignShown
+    LEFT JOIN
+      dynamicEventUsers
+    ON campaignShown.users = dynamicEventUsers.eventUser
+    AND campaignShown.pageTime <= dynamicEventUsers.pageTime
+    WHERE
+      campaignShown.variant IN {f_variation_ids}
+    GROUP BY
+      variant,
+      campDate
+    ORDER BY
+      campDate
